@@ -1,0 +1,12 @@
+# Installed on top of the RunPod PyTorch template's preinstalled torch + CUDA.
+# Deliberately NOT listed here, see docs/RUN.md steps 2-3:
+#   torch       - already on the base image; reinstalling risks a version/CUDA
+#                 mismatch with what the template shipped.
+#   flashinfer  - has no single correct pin. Its wheel must match the box's
+#                 actual torch + CUDA build, chosen at install time from
+#                 https://flashinfer.ai/whl/, not from this file.
+
+transformers>=4.40
+safetensors>=0.4
+huggingface_hub>=0.23
+pytest>=8.0
