@@ -286,7 +286,9 @@ class HFDecoderForCausalLM(nn.Module):
         rope_theta = rope_params.get("rope_theta", fallback_theta)
         
         rms_norm_eps = getattr(cfg, "rms_norm_eps", 1e-6)
-        qkv_bias = bool(getattr(cfg, "attention_bias", False))
+        # Qwen2's own attention hardcodes q/k/v bias=True with no config field at
+        # all; attention_bias only exists as an explicit flag on later model types.
+        qkv_bias = bool(getattr(cfg, "attention_bias", cfg.model_type == "qwen2"))
         tie_embeddings = bool(getattr(cfg, "tie_word_embeddings", False))
 
         layer_types = getattr(cfg, "layer_types", None)

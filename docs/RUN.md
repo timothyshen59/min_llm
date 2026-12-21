@@ -1,9 +1,14 @@
-# Running tests/test_smoke_runner.py on RunPod
+# Running this on RunPod
 
-This machine has no CUDA, no torch, no flashinfer. `test_smoke_runner.py`
-cannot run here; it's only ever been checked by `py_compile` and by letting
-`pytest.importorskip` confirm it skips cleanly. This is the first time any of
-it actually executes. Treat the first run as a diagnosis session, not a demo.
+Reference doc. Check this before giving or following setup instructions from
+memory or from chat — steps have been silently dropped before by summarizing
+from memory instead of reading this file. Update it when something here goes
+stale, rather than letting chat answers drift from it.
+
+This machine (where the code is written) has no CUDA, no torch, no flashinfer.
+Nothing in `engine/` has ever executed here — only `py_compile` and
+`pytest.importorskip` skip-checks. Every GPU claim below is unverified until
+it actually runs on the pod.
 
 ## 1. Pod
 
@@ -24,103 +29,184 @@ python3 -c "import torch; print(torch.__version__, torch.version.cuda, torch.cud
 Write down the torch version and the CUDA version it was built against.
 flashinfer's current releases require **CUDA 12.9 or newer** (toolkit, not just
 driver). If this prints anything older, stop here: get a pod image with a
-newer CUDA toolkit rather than fighting an install flashinfer doesn't support,
-or you'll spend the session debugging the wrong layer.
+newer CUDA toolkit rather than fighting an install flashinfer doesn't support.
 
-## 3. Install the rest
+## 3. Get the code onto the pod
+
+The repo has a remote now: `origin` → `github.com/timothyshen59/mini-engine.git`.
+
+```
+git clone https://github.com/timothyshen59/mini-engine.git /workspace/mini_engine
+cd /workspace/mini_engine
+```
+
+Already cloned from a previous session? Pull instead:
+
+```
+cd /workspace/mini_engine && git pull
+```
+
+## 4. Install dependencies
 
 ```
 pip install -r requirements.txt
 ```
 
-`requirements.txt` deliberately excludes torch (already on the template) and
-flashinfer (no single correct pin, see below).
+`requirements.txt` covers `transformers`, `safetensors`, `huggingface_hub`,
+`pytest`, and `accelerate` (needed by `AutoModelForCausalLM.from_pretrained(...,
+device_map="cuda")` in `tests/test_golden.py`'s HF reference capture — without
+it, that call raises `ValueError: Using a device_map ... requires accelerate`).
 
-For flashinfer, verified against the current official install docs (not from
-memory, since this is exactly the kind of fast-moving API this project has
-flagged as a risk throughout):
+It deliberately excludes **torch** (already on the template; reinstalling
+risks a version/CUDA mismatch) and **flashinfer** (no single correct pin — see
+below). Both need their own step, every time, on every fresh pod:
 
 ```
 pip install flashinfer-python
 
 # optional: pre-fetch compiled kernels now instead of on first use, so the
-# first real call in test_smoke_runner.py isn't also timing a JIT compile
+# first real call in a test isn't also timing a JIT compile
 flashinfer download-kernels
 
 # verify: prints flashinfer/torch/CUDA versions and compilation status
 flashinfer show-config
 ```
 
-RTX 4090 is Ada Lovelace (SM 8.9), which flashinfer's architecture table lists
-as supported directly (alongside L4, L40, and the rest of the RTX 40 series),
-so the GPU itself is not the risk here, the CUDA toolkit version from step 2
-is. There is no separate per-torch/per-CUDA wheel index to hunt down anymore;
-`flashinfer-python` is one PyPI package that compiles or downloads the kernels
-it needs for the box it's running on.
+This is verified against flashinfer's current official install docs, not
+recalled from memory — flashinfer's wrapper API and install method both churn
+between releases, which is exactly the kind of thing that goes stale in a
+chat answer. `flashinfer-python` is one PyPI package now; it compiles or
+downloads the kernels it needs for the box it's on, no separate
+per-torch/per-CUDA wheel index to hunt down. RTX 4090 is Ada Lovelace (SM 8.9),
+explicitly listed as supported.
 
 Record the exact flashinfer version `show-config` prints. `AttentionBackend`
 in `engine/attention.py` was written against one specific wrapper shape
 (`BatchPrefillWithPagedKVCacheWrapper`, `BatchDecodeWithPagedKVCacheWrapper`,
-`"NHD"` layout), and a future flashinfer release changing that shape is the
-most likely source of a confusing first failure that has nothing to do with
-the engine code itself.
-
-## 4. Get the code onto the pod
-
-This project has no git remote yet. `scp` or `rsync` the `mini_engine/`
-directory over, for example:
-
-```
-rsync -avz -e "ssh -p <port> -i ~/.ssh/<key>" /local/path/mini_engine/ root@<pod-ip>:/workspace/mini_engine/
-```
+`"NHD"` layout); a future flashinfer release changing that shape is the most
+likely source of a confusing failure that has nothing to do with the engine
+code itself.
 
 ## 5. Get a model
 
-SmolLM2-135M-Instruct: small enough to download and load in well under a
-minute, and architecturally a standard GQA transformer with RMSNorm, rotary
-embeddings, and a gated MLP, which is exactly what `engine/model.py`'s
-`HFDecoderForCausalLM` expects. Nothing in the engine is Qwen-specific; this
-model works only because the shapes match, not because of anything
-model-specific in the code.
+### SmolLM2-135M-Instruct — the default for tests/
+
+Used by `test_smoke_runner.py` and `test_golden.py`. Small, fast to download,
+and architecturally a standard GQA transformer (RMSNorm, rotary embeddings,
+gated MLP, no bias on q/k/v) — exactly what `engine/model.py`'s
+`HFDecoderForCausalLM` implements. Nothing in the engine is Qwen-specific;
+this works because the shapes match.
 
 ```
 huggingface-cli download HuggingFaceTB/SmolLM2-135M-Instruct \
   --local-dir /workspace/models/smollm2-135m
 ```
 
-`engine/model.py`'s `from_hf` globs `*.safetensors` in the directory you give
-it, so this has to be a local path with the weight files actually in it, not a
-bare hub id.
+### Larger models for benchmark.py
 
-## 6. Run it
+`engine/model.py` supports the standard RMSNorm + RoPE + GQA + gated-MLP
+shape, with Qwen2's q/k/v bias as a special case (`from_hf`'s
+`cfg.model_type == "qwen2"` check). It does **not** support QK-Norm, so a
+Qwen3 or OLMo2 checkpoint will silently run without normalizing Q/K rather
+than erroring. Qwen2.5 and Llama-family checkpoints are fine.
+
+```
+huggingface-cli download Qwen/Qwen2.5-3B-Instruct --local-dir /workspace/models/qwen2.5-3b
+```
+
+`tests/benchmark.py` has `model_dir` hardcoded on line 15 — point it at
+whichever checkpoint you actually downloaded before running it.
+
+## 6. Run the tests
 
 ```
 cd /workspace/mini_engine
-export MINI_ENGINE_SMOKE_MODEL_DIR=/workspace/models/smollm2-135m
+export MINI_ENGINE_MODEL_DIR=/workspace/models/smollm2-135m
+export MINI_ENGINE_SMOKE_MODEL_DIR=$MINI_ENGINE_MODEL_DIR   # test_smoke_runner.py's own var
 
-python3 -m pytest tests/ -v
+python3 -m pytest tests/ -v -s
 ```
 
-That runs the two already-passing scheduler bug-fix tests plus the two smoke
-tests, which were skipped everywhere else. For the printed metadata the
-pytest run swallows by default, run the script directly instead:
+This runs, in order:
+- the two scheduler bug-fix repro tests (always run, no GPU needed)
+- `test_smoke_runner.py`'s two wiring-smoke tests (prefill→decode loop, mixed
+  decode+chunked-prefill batch — no correctness check, just "does it crash")
+- `test_golden.py`'s correctness check against a real HF reference
+
+**`test_golden.py` runs in fp16, not bf16, on purpose.** bf16 was tried first
+and failed: FlashInfer's attention kernel and HF's own attention
+implementation round bf16 differently by about 1 ULP, close enough to flip an
+argmax tie on a model this small, and every token after that diverges. fp16
+has enough extra precision that both sides matched exactly in testing. This
+is not an engine bug — it's two independently-written kernels agreeing on
+math but not on rounding. bf16 stays the production default everywhere else;
+its accuracy is a benchmark question, not this test's job.
+
+If you change the prompt set, the dtype, or anything else `capture()` depends
+on, delete the cached oracle first or you'll be comparing against a stale
+reference:
+
+```
+rm artifacts/golden.json
+```
+
+For the printed metadata `pytest` swallows by default, run
+`test_smoke_runner.py` directly instead of through pytest:
 
 ```
 python3 tests/test_smoke_runner.py /workspace/models/smollm2-135m
 ```
 
-This prints the generated token ids from the pure prefill-then-decode loop,
-then `qo_indptr`, `kv_indptr`, `last_page_len`, and the sampled token ids
-(`-1` for the mixed tick's prefill chunk, since it isn't the final chunk and
-nothing is sampled for it yet) from the mixed decode+chunked-prefill batch.
+## 7. Run the benchmark
 
-## 7. What to bring back
+```
+python3 tests/benchmark.py
+```
 
-- The full output of both commands in step 6, pass or fail.
-- If it crashes: the full traceback. Say which of the two tests or which phase
-  of the `__main__` script it crashed in, not just "it crashed."
-- If it runs: the printed token ids and the three index arrays from the mixed
-  tick, plus the exact torch, CUDA, and flashinfer versions from step 2 and 3.
-- Either way, whether the generated token ids look like plausible SmolLM2
-  output or like garbage — that alone distinguishes a wiring bug from a
-  numerically wrong result, which is a different kind of bug to chase.
+Make sure `model_dir` on line 15 points at a checkpoint you actually
+downloaded (see step 5) before running.
+
+### vLLM comparison (tests/benchmark_vllm.py) — separate venv, do not install into the main one
+
+vLLM pins an exact torch build its CUDA kernels are compiled against, and its
+own install docs say to let `pip install vllm` resolve torch itself in a
+fresh environment — the opposite of this setup's torch, which must stay
+exactly what the RunPod template shipped for flashinfer to keep working.
+Installing vllm into the main environment risks silently reinstalling torch
+out from under the engine.
+
+```
+python3 -m venv ~/vllm-env
+source ~/vllm-env/bin/activate
+pip install vllm
+python3 /workspace/mini_engine/tests/benchmark_vllm.py
+deactivate
+```
+
+Same workload as `benchmark.py` (same prompt sizes, same per-request output
+budgets, same "count actually emitted tokens" rule) so the two throughput
+numbers are comparable. `model_dir` is hardcoded on line 10 — same path as
+`benchmark.py`'s, update both if you switch models.
+
+## 8. What to bring back
+
+- Full output, pass or fail. If it crashes: the full traceback, and which
+  test or which phase it crashed in — not just "it crashed."
+- `test_golden.py`'s per-request `MATCH` / `DIVERGE at token N` lines.
+- `test_smoke_runner.py`'s printed token ids and `qo_indptr`/`kv_indptr`/
+  `last_page_len` arrays from the mixed tick.
+- `benchmark.py`'s throughput line.
+- The exact torch, CUDA, and flashinfer versions from steps 2 and 4, every
+  time — a version drift is the most likely source of a failure that has
+  nothing to do with the engine code.
+- Whether generated token ids look like plausible model output or garbage —
+  that alone distinguishes a wiring bug from a numerically wrong result.
+
+## 9. Pushing changes back
+
+```
+git add -A && git commit -m "..." && git push
+```
+
+Then `git pull` on the pod (step 3) to pick them up — don't `rsync` over a
+git-managed checkout, it'll fight the working tree.
