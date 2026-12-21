@@ -315,19 +315,27 @@ class HFDecoderForCausalLM(nn.Module):
             layer_window_lefts=layer_window_lefts,
         ).to(dtype=dtype, device=device)
 
-        raw_weights: dict[str, torch.Tensor] = {}
+        # Copy each shard's tensors directly into the model's existing GPU
+        # storage, one shard at a time, instead of building a second
+        # full-model-sized dict of GPU tensors before load_state_dict runs.
+        # That second copy briefly doubles peak GPU memory to ~2x model size,
+        # which OOMs a 7B+ model on a 24GB card even though the model alone
+        # fits comfortably.
+        model_state = model.state_dict()
+        loaded_keys: set[str] = set()
         for shard_path in sorted(Path(model_dir).glob("*.safetensors")):
-            raw_weights.update(load_file(str(shard_path), device="cpu"))
+            raw_weights = load_file(str(shard_path), device="cpu")
+            for key, tensor in raw_weights.items():
+                normalized = key if key.startswith("model.") or key.startswith("lm_head.") else f"model.{key}"
+                if normalized in model_state:
+                    model_state[normalized].copy_(tensor.to(dtype=dtype, device=device))
+                    loaded_keys.add(normalized)
 
-        state_dict: dict[str, torch.Tensor] = {}
-        for key, tensor in raw_weights.items():
-            normalized = key if key.startswith("model.") or key.startswith("lm_head.") else f"model.{key}"
-            state_dict[normalized] = tensor.to(dtype=dtype, device=device)
+        if tie_embeddings and "lm_head.weight" not in loaded_keys:
+            model_state["lm_head.weight"].copy_(model_state["model.embed_tokens.weight"])
+            loaded_keys.add("lm_head.weight")
 
-        if tie_embeddings and "lm_head.weight" not in state_dict:
-            state_dict["lm_head.weight"] = state_dict["model.embed_tokens.weight"]
-
-        missing, _ = model.load_state_dict(state_dict, strict=False)
+        missing = sorted(set(model_state) - loaded_keys)
         if missing:
             raise RuntimeError(f"Missing required weights: {missing[:10]}")
         return model
