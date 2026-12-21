@@ -40,6 +40,13 @@ ARTIFACTS_DIR = Path(__file__).resolve().parent.parent / "artifacts"
 GOLDEN_FILE = ARTIFACTS_DIR / "golden.json"
 BLOCK_SIZE = 16
 MAX_NEW_TOKENS = 32
+# bf16 is the production default (EngineConfig.dtype), but FlashInfer's and
+# HF's attention kernels round bf16 differently by ~1 ULP, close enough to
+# flip an argmax tie on this small a model. fp16 has enough extra precision
+# that both sides agree exactly, so this test proves the engine's own logic
+# (scheduling, paging, chunking, caching) rather than attention-kernel rounding
+# order. bf16 accuracy is a benchmark question, not this test's job.
+_DTYPE = torch.float16
 
 
 def build_prompts(tokenizer, block_size: int) -> list[list[int]]:
@@ -69,7 +76,7 @@ def capture(model_dir: str, block_size: int, max_new_tokens: int) -> None:
     tokenizer = AutoTokenizer.from_pretrained(model_dir)
     prompts = build_prompts(tokenizer, block_size)
 
-    model = AutoModelForCausalLM.from_pretrained(model_dir, dtype=torch.bfloat16, device_map="cuda")
+    model = AutoModelForCausalLM.from_pretrained(model_dir, dtype=_DTYPE, device_map="cuda")
     model.eval()
 
     golden = []
@@ -97,7 +104,7 @@ def check(model_dir: str, block_size: int, max_new_tokens: int) -> list[str]:
     """
     golden = json.loads(GOLDEN_FILE.read_text())
 
-    cfg = EngineConfig(model_dir=model_dir, block_size=block_size)
+    cfg = EngineConfig(model_dir=model_dir, block_size=block_size, dtype=_DTYPE)
     engine = LLMEngine(cfg)
     outputs = engine.generate(
         [g["prompt_token_ids"] for g in golden],

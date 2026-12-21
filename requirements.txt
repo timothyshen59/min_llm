@@ -10,3 +10,4 @@ transformers>=4.40
 safetensors>=0.4
 huggingface_hub>=0.23
 pytest>=8.0
+accelerate>=0.30
