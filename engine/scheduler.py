@@ -22,6 +22,18 @@ class Scheduler:
         req.status = "waiting"
         self.waiting.appendleft(req)
 
+    def finish(self, req: Request) -> None:
+        """Stop a request now and return its blocks, whether it is mid-decode,
+        mid-prefill, or still unstarted. Shared by postprocess's own eos/length
+        check and by an engine's explicit abort.
+        """
+        req.status = "finished"
+        if req in self.running:
+            self.running.remove(req)
+        elif req in self.waiting:
+            self.waiting.remove(req)
+        self.block_manager.deallocate(req)
+
     def schedule(self) -> tuple[list[Request], list[Request]]:
         budget = self.max_num_batched_tokens
         decode_reqs: list[Request] = []
@@ -87,10 +99,7 @@ class Scheduler:
             self.block_manager.may_append(req)
             emitted.append((req.req_id, tok))
             if tok == eos_token_id or (req.num_tokens - req.num_prompt_tokens) >= max_tokens:
-                req.status = "finished"
-                if req in self.running:
-                    self.running.remove(req)
-                self.block_manager.deallocate(req)
+                self.finish(req)
 
         for req in prefill_reqs:
             tok = next_tokens[idx]

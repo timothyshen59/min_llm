@@ -1,6 +1,7 @@
 __pycache__/
 *.py[cod]
 .pytest_cache/
+artifacts/
 
 
 #Ignore vscode AI rules
