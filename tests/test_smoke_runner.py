@@ -1,3 +1,4 @@
+
 """Minimal smoke harness for ModelRunner.run(), with the Scheduler bypassed.
 
 Drives BlockManager and Request directly to exercise the prefill -> decode
@@ -17,8 +18,12 @@ or directly for the printed mixed-tick metadata:
 """
 
 import os
+import sys
 
 import pytest
+
+# Running this file as a script puts tests/ on sys.path, not the repo root.
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 torch = pytest.importorskip("torch")
 pytest.importorskip("flashinfer")
@@ -163,3 +168,4 @@ if __name__ == "__main__":
 
     print("--- phase 2: mixed decode + chunked prefill tick ---")
     mixed_tick(model_dir, decoding_prompt=list(range(40)), prefill_prompt=list(range(100, 153)))
+

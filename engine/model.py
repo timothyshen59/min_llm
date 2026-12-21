@@ -274,7 +274,9 @@ class HFDecoderForCausalLM(nn.Module):
         num_heads = cfg.num_attention_heads // tp_size
         num_kv_heads = getattr(cfg, "num_key_value_heads", cfg.num_attention_heads) // tp_size
         head_dim = getattr(cfg, "head_dim", cfg.hidden_size // cfg.num_attention_heads)
-        rope_theta = getattr(cfg, "rope_theta", 10000.0)
+        # transformers 5 moved rope_theta into cfg.rope_parameters; 4.x keeps it top-level.
+        rope_params = getattr(cfg, "rope_parameters", None) or {}
+        rope_theta = rope_params.get("rope_theta", getattr(cfg, "rope_theta", 10000.0))
         rms_norm_eps = getattr(cfg, "rms_norm_eps", 1e-6)
         qkv_bias = bool(getattr(cfg, "attention_bias", False))
         tie_embeddings = bool(getattr(cfg, "tie_word_embeddings", False))

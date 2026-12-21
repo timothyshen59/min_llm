@@ -93,7 +93,7 @@ class AttentionBackend:
                 self.head_dim,
                 self.page_size,
                 causal=meta.is_causal,
-                data_type=self.dtype,
+                kv_data_type=self.dtype,
                 q_data_type=self.dtype,
             )
 
