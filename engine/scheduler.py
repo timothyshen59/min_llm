@@ -20,7 +20,11 @@ class Scheduler:
         self.block_manager.deallocate(req)
         req.chunk_len = 0
         req.status = "waiting"
-        self.waiting.appendleft(req)
+    
+        if self.waiting and self.waiting[0].block_table:
+            self.waiting.insert(1, req)
+        else:
+            self.waiting.appendleft(req)
 
     def finish(self, req: Request) -> None:
         """Stop a request now and return its blocks, whether it is mid-decode,
@@ -38,13 +42,15 @@ class Scheduler:
         budget = self.max_num_batched_tokens
         decode_reqs: list[Request] = []
         prefill_reqs: list[Request] = []
-
-        # 1. Decode-first over running
+        reserved = 0
+        
         for req in list(self.running):
+            if req.status != "running":
+                continue
             req.chunk_len = 0
             if budget < 1:
                 break
-            while not self.block_manager.can_append(req) and self.running:
+            while not self.block_manager.can_append(req, reserved) and self.running:
                 victim = self.running.pop()
                 if victim is req:
                     self.preempt(victim)
@@ -53,28 +59,44 @@ class Scheduler:
                 self.preempt(victim)
             if req is None:
                 continue
+            if self.block_manager.needs_new_block(req):
+                reserved += 1
             decode_reqs.append(req)
             budget -= 1
 
-        # 2. Chunked prefill over waiting
         while self.waiting and budget > 0:
             req = self.waiting[0]
             if not req.block_table:
-                if not self.block_manager.can_allocate(req):
+                num_cached_blocks = self.block_manager.can_allocate(req, reserved)
+                if num_cached_blocks == -1:
                     break
-                self.block_manager.allocate(req)
+                self.block_manager.allocate(req, num_cached_blocks)
+
+            if req.num_computed >= req.num_tokens:
+                self.waiting.popleft()
+                req.status = "running"
+                self.running.append(req)
+                continue
+
             pending = req.num_pending
             chunk_len = min(pending, budget, self.max_chunk_tokens)
             if chunk_len <= 0:
                 self.waiting.popleft()
                 continue
+
+            is_final = req.num_computed + chunk_len >= req.num_tokens
+            if is_final and not self.block_manager.can_append(req, reserved):
+                break
+
             req.chunk_len = chunk_len
             prefill_reqs.append(req)
             budget -= chunk_len
-            if req.num_computed + chunk_len >= req.num_prompt_tokens:
+            if is_final:
                 self.waiting.popleft()
                 req.status = "running"
                 self.running.append(req)
+                if self.block_manager.needs_new_block(req):
+                    reserved += 1
             else:
                 break
 
@@ -106,7 +128,9 @@ class Scheduler:
             idx += 1
             req.num_computed += req.chunk_len
             req.chunk_len = 0
-            if req.num_computed >= req.num_prompt_tokens:
+            self.block_manager.hash_blocks(req)
+            # num_tokens, not num_prompt_tokens: see is_final_prefill_chunk.
+            if req.num_computed >= req.num_tokens:
                 req.token_ids.append(tok)
                 self.block_manager.may_append(req)
                 emitted.append((req.req_id, tok))

@@ -7,6 +7,7 @@ class Request:
     token_ids: list[int]
     num_prompt_tokens: int
     num_computed: int = 0
+    num_cached_tokens: int = 0
     chunk_len: int = 0
     block_table: list[int] = field(default_factory=list)
     status: str = "waiting"  # "waiting" | "running" | "finished"
@@ -29,7 +30,7 @@ class Request:
 
     @property
     def is_final_prefill_chunk(self) -> bool:
-        return (self.num_computed + self.chunk_len) >= self.num_prompt_tokens
+        return (self.num_computed + self.chunk_len) >= self.num_tokens
 
     def required_blocks(self, block_size: int, end_pos: int | None = None) -> int:
         target = self.num_computed + self.chunk_len if end_pos is None else end_pos

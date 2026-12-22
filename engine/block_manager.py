@@ -1,5 +1,4 @@
 from collections import deque
-from collections.abc import Iterator
 from dataclasses import dataclass, field
 
 from .request import Request
@@ -34,7 +33,7 @@ class BlockManager:
     def compute_hash(token_ids: list[int], prefix: int = -1) -> int:
         return hash((prefix, tuple(token_ids)))
 
-    def _evict_hash_if_present(self, block_id: int) -> None:
+    def _evict_hash(self, block_id: int) -> None:
         blk = self.blocks[block_id]
         if blk.hash != -1 and self.hash_to_block_id.get(blk.hash) == block_id:
             del self.hash_to_block_id[blk.hash]
@@ -42,58 +41,82 @@ class BlockManager:
     def _allocate_block(self, block_id: int) -> Block:
         blk = self.blocks[block_id]
         assert blk.ref_count == 0
-        self._evict_hash_if_present(block_id)
+        self._evict_hash(block_id)
         blk.reset()
         blk.ref_count = 1
         self.free_block_ids.remove(block_id)
         self.used_block_ids.add(block_id)
         return blk
 
-    def _walk_prompt_blocks(self, req: Request) -> Iterator[tuple[list[int], int, int]]:
-        """Yield (tokens, hash, cached_id) for each block of req's prompt.
+    def can_allocate(self, req: Request, reserved: int = 0) -> int:
+        """Return prefix cache hit block count, or -1 if allocation cannot fit."""
+        bs = self.block_size
+        num_blocks = (req.num_tokens + bs - 1) // bs
+        # Never treat the final/trailing prompt block as a sealed prefix hit.
+        max_prefix_blocks = max(0, num_blocks - 1)
 
-        `cached_id` is the id of a block already holding these tokens, or -1
-        when the block has to come from the free list. Reads state only, and
-        yields lazily, so a caller that mutates blocks between iterations
-        (allocate) sees its own writes on the next step.
-        """
-        h, bs = -1, self.block_size
+        h = -1
+        num_cached = 0
+        needed = num_blocks
+        for i in range(max_prefix_blocks):
+            tokens = req.token_ids[i * bs : (i + 1) * bs]
+            h = self.compute_hash(tokens, h)
+            block_id = self.hash_to_block_id.get(h, -1)
+            if block_id == -1 or self.blocks[block_id].token_ids != tokens:
+                break
+            num_cached += 1
+            if block_id in self.used_block_ids:
+                needed -= 1
+
+        if len(self.free_block_ids) - reserved < needed:
+            return -1
+        return num_cached
+
+    def allocate(self, req: Request, num_cached_blocks: int) -> None:
+        assert not req.block_table
+        bs = self.block_size
         num_blocks = (req.num_tokens + bs - 1) // bs
 
-        for i in range(num_blocks):
+        h = -1
+        for i in range(num_cached_blocks):
             tokens = req.token_ids[i * bs : (i + 1) * bs]
-            h = self.compute_hash(tokens, h) if len(tokens) == bs else -1
-            cached_id = self.hash_to_block_id.get(h, -1) if h != -1 else -1
-            hit = cached_id != -1 and self.blocks[cached_id].token_ids == tokens
-            yield tokens, h, (cached_id if hit else -1)
-
-    def can_allocate(self, req: Request) -> bool:
-        # A cache hit on a block that is already in use costs nothing from the
-        # free list, it only bumps that block's ref_count.
-        needed = sum(
-            0 if cached_id != -1 and cached_id in self.used_block_ids else 1
-            for _, _, cached_id in self._walk_prompt_blocks(req)
-        )
-        return len(self.free_block_ids) >= needed
-
-    def allocate(self, req: Request) -> None:
-        assert not req.block_table
-
-        for tokens, h, cached_id in self._walk_prompt_blocks(req):
-            if cached_id != -1:
-                req.num_computed += len(tokens)
-                if cached_id in self.used_block_ids:
-                    blk = self.blocks[cached_id]
-                    blk.ref_count += 1
-                else:
-                    blk = self._allocate_block(cached_id)
+            h = self.compute_hash(tokens, h)
+            block_id = self.hash_to_block_id[h]
+            blk = self.blocks[block_id]
+            if block_id in self.used_block_ids:
+                blk.ref_count += 1
             else:
-                blk = self._allocate_block(self.free_block_ids[0])
+                # Sitting in the free list with its hash/tokens still
+                # intact; just reclaim the slot, nothing to re-seal.
+                assert blk.ref_count == 0
+                blk.ref_count = 1
+                self.free_block_ids.remove(block_id)
+                self.used_block_ids.add(block_id)
+            req.block_table.append(block_id)
 
-            blk.update(h, tokens)
-            if h != -1:
-                self.hash_to_block_id[h] = blk.block_id
+        for _ in range(num_cached_blocks, num_blocks):
+            blk = self._allocate_block(self.free_block_ids[0])
             req.block_table.append(blk.block_id)
+
+        req.num_cached_tokens = num_cached_blocks * bs
+        req.num_computed = req.num_cached_tokens
+
+    def hash_blocks(self, req: Request) -> None:
+        """Register hashes for full blocks confirmed computed by req.num_computed."""
+        bs = self.block_size
+        start = req.num_cached_tokens // bs
+        end = req.num_computed // bs
+        if start >= end:
+            return
+
+        h = self.blocks[req.block_table[start - 1]].hash if start > 0 else -1
+        for i in range(start, end):
+            tokens = req.token_ids[i * bs : (i + 1) * bs]
+            h = self.compute_hash(tokens, h)
+            blk = self.blocks[req.block_table[i]]
+            blk.update(h, tokens)
+            self.hash_to_block_id[h] = blk.block_id
+        req.num_cached_tokens = end * bs
 
     def deallocate(self, req: Request) -> None:
         for block_id in reversed(req.block_table):
@@ -104,10 +127,15 @@ class BlockManager:
                 self.free_block_ids.append(block_id)
         req.block_table.clear()
         req.num_computed = 0
+        req.num_cached_tokens = 0
 
-    def can_append(self, req: Request) -> bool:
-        need_new_block = (req.num_tokens % self.block_size) == 0
-        return len(self.free_block_ids) >= (1 if need_new_block else 0)
+    def needs_new_block(self, req: Request) -> bool:
+        return (req.num_tokens % self.block_size) == 0
+
+    def can_append(self, req: Request, reserved: int = 0) -> bool:
+        if not self.needs_new_block(req):
+            return True
+        return len(self.free_block_ids) - reserved >= 1
 
     def may_append(self, req: Request) -> None:
         bs = self.block_size

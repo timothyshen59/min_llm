@@ -89,39 +89,31 @@ code itself.
 
 ## 5. Get a model
 
-### SmolLM2-135M-Instruct — the default for tests/
+### Qwen2.5-7B-Instruct — the one model used everywhere now
 
-Used by `test_smoke_runner.py` and `test_golden.py`. Small, fast to download,
-and architecturally a standard GQA transformer (RMSNorm, rotary embeddings,
-gated MLP, no bias on q/k/v) — exactly what `engine/model.py`'s
-`HFDecoderForCausalLM` implements. Nothing in the engine is Qwen-specific;
-this works because the shapes match.
-
-```
-huggingface-cli download HuggingFaceTB/SmolLM2-135M-Instruct \
-  --local-dir /workspace/models/smollm2-135m
-```
-
-### Larger models for benchmark.py
-
-`engine/model.py` supports the standard RMSNorm + RoPE + GQA + gated-MLP
-shape, with Qwen2's q/k/v bias as a special case (`from_hf`'s
-`cfg.model_type == "qwen2"` check). It does **not** support QK-Norm, so a
-Qwen3 or OLMo2 checkpoint will silently run without normalizing Q/K rather
-than erroring. Qwen2.5 and Llama-family checkpoints are fine.
+Used by `tests/` and `benchmark.py` alike. `engine/model.py` supports the
+standard RMSNorm + RoPE + GQA + gated-MLP shape, with Qwen2's q/k/v bias as a
+special case (`from_hf`'s `cfg.model_type == "qwen2"` check). It does **not**
+support QK-Norm, so a Qwen3 or OLMo2 checkpoint will silently run without
+normalizing Q/K rather than erroring — stick to Qwen2.5 or Llama-family
+checkpoints.
 
 ```
-huggingface-cli download Qwen/Qwen2.5-3B-Instruct --local-dir /workspace/models/qwen2.5-3b
+huggingface-cli download Qwen/Qwen2.5-7B-Instruct --local-dir /workspace/models/qwen2.5-7b
 ```
 
-`tests/benchmark.py` has `model_dir` hardcoded on line 15 — point it at
-whichever checkpoint you actually downloaded before running it.
+`tests/benchmark.py` has `model_dir` hardcoded on line 15, already pointed at
+this path. Change it there if you switch models.
+
+SmolLM2-135M-Instruct is still a reasonable fallback for a quick, cheap
+wiring check (small, fast to download, same architecture family) — swap it
+in only if you specifically want a faster, smaller run, not as the default.
 
 ## 6. Run the tests
 
 ```
 cd /workspace/mini_engine
-export MINI_ENGINE_MODEL_DIR=/workspace/models/smollm2-135m
+export MINI_ENGINE_MODEL_DIR=/workspace/models/qwen2.5-7b
 export MINI_ENGINE_SMOKE_MODEL_DIR=$MINI_ENGINE_MODEL_DIR   # test_smoke_runner.py's own var
 
 python3 -m pytest tests/ -v -s
@@ -133,14 +125,17 @@ This runs, in order:
   decode+chunked-prefill batch — no correctness check, just "does it crash")
 - `test_golden.py`'s correctness check against a real HF reference
 
-**`test_golden.py` runs in fp16, not bf16, on purpose.** bf16 was tried first
-and failed: FlashInfer's attention kernel and HF's own attention
-implementation round bf16 differently by about 1 ULP, close enough to flip an
-argmax tie on a model this small, and every token after that diverges. fp16
-has enough extra precision that both sides matched exactly in testing. This
-is not an engine bug — it's two independently-written kernels agreeing on
-math but not on rounding. bf16 stays the production default everywhere else;
-its accuracy is a benchmark question, not this test's job.
+**`test_golden.py` runs in fp16, not bf16, on purpose.** This was found and
+fixed while testing against SmolLM2-135M: bf16 failed because FlashInfer's
+attention kernel and HF's own attention implementation round bf16
+differently by about 1 ULP, close enough to flip an argmax tie on a model
+that small, and every token after that diverges. fp16 had enough extra
+precision for both sides to match exactly. Not an engine bug — two
+independently-written kernels agreeing on math but not on rounding. This has
+**not** been re-verified against Qwen2.5-7B specifically; a bigger model's
+wider logit margins could behave differently, so don't assume the same
+finding transfers without checking. bf16 stays the production default
+everywhere else; its accuracy is a benchmark question, not this test's job.
 
 If you change the prompt set, the dtype, or anything else `capture()` depends
 on, delete the cached oracle first or you'll be comparing against a stale

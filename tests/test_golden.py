@@ -73,10 +73,15 @@ def build_prompts(tokenizer, block_size: int) -> list[list[int]]:
 
 
 def capture(model_dir: str, block_size: int, max_new_tokens: int) -> None:
-    tokenizer = AutoTokenizer.from_pretrained(model_dir)
+    # local_files_only: model_dir is already a full local checkpoint; without
+    # this, from_pretrained still hits the Hub for anything it thinks might
+    # be missing (e.g. generation_config.json), even given a local path.
+    tokenizer = AutoTokenizer.from_pretrained(model_dir, local_files_only=True)
     prompts = build_prompts(tokenizer, block_size)
 
-    model = AutoModelForCausalLM.from_pretrained(model_dir, dtype=_DTYPE, device_map="cuda")
+    model = AutoModelForCausalLM.from_pretrained(
+        model_dir, dtype=_DTYPE, device_map="cuda", local_files_only=True
+    )
     model.eval()
 
     golden = []
