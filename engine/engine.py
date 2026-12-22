@@ -64,7 +64,7 @@ class LLMEngine:
             num_qo_heads=attn_cfg.num_heads,
             num_kv_heads=attn_cfg.num_kv_heads,
             head_dim=attn_cfg.head_dim,
-            page_size=cfg.block_size,
+            block_size=cfg.block_size,
             dtype=cfg.dtype,
             device=self.device,
         )
@@ -74,16 +74,18 @@ class LLMEngine:
             num_layers=len(self.model.model.layers),
             num_kv_heads=attn_cfg.num_kv_heads,
             head_dim=attn_cfg.head_dim,
-            page_size=cfg.block_size,
+            block_size=cfg.block_size,
             dtype=cfg.dtype,
             device=self.device,
             kv_dtype=cfg.kv_dtype,
             graph_bs=cfg.graph_bs,
             max_num_seqs=cfg.max_num_seqs,
             max_model_len=cfg.max_model_len,
+            max_num_batched_tokens=cfg.max_num_batched_tokens,
         )
-        self.kv_pool: KVCachePool = self.runner.init_kv_cache(num_blocks=cfg.num_blocks)
-        self.block_manager = BlockManager(num_blocks=cfg.num_blocks, block_size=cfg.block_size)
+        num_blocks = self.runner.allocate(cfg.num_blocks, cfg.gpu_memory_utilization)
+        self.kv_pool: KVCachePool = self.runner.kv_pool
+        self.block_manager = BlockManager(num_blocks=num_blocks, block_size=cfg.block_size)
         self.scheduler = Scheduler(
             self.block_manager,
             max_num_batched_tokens=cfg.max_num_batched_tokens,

@@ -11,7 +11,8 @@ import torch
 class EngineConfig:
     model_dir: str
     block_size: int = 16
-    num_blocks: int = 256
+    num_blocks: int | None = None  # None: derive from free GPU memory, see ModelRunner.allocate
+    gpu_memory_utilization: float = 0.8
     max_num_seqs: int = 256
     max_model_len: int = 4096
     max_num_batched_tokens: int = 2048

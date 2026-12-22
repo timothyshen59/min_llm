@@ -5,6 +5,8 @@ from .kv_cache import KVCachePool, allocate_kv_cache
 from .model import HFDecoderForCausalLM
 from .request import Request
 
+_BYTES_PER_GB = 1024**3
+
 
 class ModelRunner:
     """Packs mixed ticks, owns KVCachePool, and runs HFDecoderForCausalLM eagerly."""
@@ -16,26 +18,28 @@ class ModelRunner:
         num_layers: int,
         num_kv_heads: int,
         head_dim: int,
-        page_size: int,
+        block_size: int,
         dtype: torch.dtype,
         device: torch.device,
         kv_dtype: torch.dtype | None = None,
         graph_bs: tuple[int, ...] = (),
         max_num_seqs: int = 256,
         max_model_len: int = 4096,
+        max_num_batched_tokens: int = 2048,
     ):
         self.model = model
         self.attn = attn
         self.num_layers = num_layers
         self.num_kv_heads = num_kv_heads
         self.head_dim = head_dim
-        self.page_size = page_size
+        self.block_size = block_size
         self.dtype = dtype
         self.device = device
         self.kv_dtype = kv_dtype or dtype
         self.graph_bs = tuple(sorted(graph_bs))
         self.max_num_seqs = max_num_seqs
         self.max_model_len = max_model_len
+        self.max_num_batched_tokens = max_num_batched_tokens
 
         self.kv_pool: KVCachePool | None = None
 
@@ -43,7 +47,7 @@ class ModelRunner:
         self.kv_pool = allocate_kv_cache(
             num_layers=self.num_layers,
             num_blocks=num_blocks,
-            block_size=self.page_size,
+            block_size=self.block_size,
             num_kv_heads=self.num_kv_heads,
             head_dim=self.head_dim,
             dtype=self.dtype,
@@ -52,30 +56,71 @@ class ModelRunner:
         )
         return self.kv_pool
 
-    def _warmup(self, warmup_tokens: int = 64) -> None:
-        assert self.kv_pool is not None, "Call init_kv_cache() first"
-        max_blocks_per_seq = (warmup_tokens + self.page_size - 1) // self.page_size
-        meta = AttentionMetadata(
-            slot_mapping=torch.arange(warmup_tokens, device=self.device, dtype=torch.long),
-            qo_indptr=torch.tensor([0, warmup_tokens], device=self.device, dtype=torch.int32),
-            kv_indptr=torch.tensor([0, max_blocks_per_seq], device=self.device, dtype=torch.int32),
-            kv_indices=torch.arange(max_blocks_per_seq, device=self.device, dtype=torch.int32),
-            last_page_len=torch.tensor(
-                [(warmup_tokens - 1) % self.page_size + 1],
-                device=self.device,
-                dtype=torch.int32,
-            ),
-            num_decode=0,
-            is_causal=True,
-        )
-        input_ids = torch.zeros(warmup_tokens, device=self.device, dtype=torch.long)
-        positions = torch.arange(warmup_tokens, device=self.device, dtype=torch.long)
+    def allocate(self, num_blocks: int | None, gpu_memory_utilization: float) -> int:
+        assert self.kv_pool is None, "allocate() must run before any KV pool exists"
 
-        with torch.inference_mode():
-            self.attn.plan(meta, window_left=-1)
-            _ = self.model(input_ids, positions, self.kv_pool, self.attn, meta)
-        if self.device.type == "cuda":
-            torch.cuda.synchronize()
+        bytes_per_block = (
+            2
+            * self.num_layers
+            * self.block_size
+            * self.num_kv_heads
+            * self.head_dim
+            * self.kv_dtype.itemsize
+        )
+        usable_bytes, activation_overhead = self._measure_usable_bytes(gpu_memory_utilization)
+
+        if num_blocks is None:
+            final_num_blocks = usable_bytes // bytes_per_block
+            if final_num_blocks <= 0:
+                raise RuntimeError(
+                    "OVERALLOCATION: no room for a KV cache pool after reserving "
+                    f"{activation_overhead / _BYTES_PER_GB:.2f} GB for measured warmup activation overhead"
+                )
+        else:
+            requested_bytes = num_blocks * bytes_per_block
+            if requested_bytes > usable_bytes:
+                raise RuntimeError(
+                    f"OVERALLOCATION: requested {requested_bytes / _BYTES_PER_GB:.2f} GB "
+                    f"/ {usable_bytes / _BYTES_PER_GB:.2f} GB available"
+                )
+            final_num_blocks = num_blocks
+
+        self.init_kv_cache(final_num_blocks)
+        return final_num_blocks
+
+    def _measure_usable_bytes(self, gpu_memory_utilization: float) -> tuple[int, int]:
+        total = torch.cuda.get_device_properties(self.device).total_memory
+        seq_len = min(self.max_num_batched_tokens, self.max_model_len)
+        num_seqs = max(1, min(self.max_num_batched_tokens // seq_len, self.max_num_seqs))
+        blocks_per_seq = -(-seq_len // self.block_size)
+
+        self.init_kv_cache(num_seqs * blocks_per_seq)
+        try:
+            requests = []
+            for seq_id in range(num_seqs):
+                start = seq_id * blocks_per_seq
+                req = Request(req_id=seq_id, token_ids=[0] * seq_len, num_prompt_tokens=seq_len)
+                req.block_table = list(range(start, start + blocks_per_seq))
+                req.chunk_len = seq_len
+                requests.append(req)
+
+            torch.cuda.synchronize(self.device)
+            allocated_before = torch.cuda.memory_allocated(self.device)
+            torch.cuda.reset_peak_memory_stats(self.device)
+            with torch.inference_mode():
+                self.run(decode_reqs=[], prefill_reqs=requests)
+            torch.cuda.synchronize(self.device)
+            activation_overhead = max(0, torch.cuda.max_memory_allocated(self.device) - allocated_before)
+        finally:
+            self.kv_pool = None
+            torch.cuda.empty_cache()
+
+        free_now, _ = torch.cuda.mem_get_info(self.device)
+        used_now = total - free_now
+        target_budget = int(total * gpu_memory_utilization)
+        usable_bytes = max(0, min(target_budget - used_now, free_now) - activation_overhead)
+
+        return usable_bytes, activation_overhead
 
     def _prepare_inputs(
         self,
@@ -98,14 +143,14 @@ class ModelRunner:
 
             input_ids_list.append(tok)
             positions_list.append(pos)
-            slots_list.append(req.slot_mapping_at(pos, self.page_size))
+            slots_list.append(req.slot_mapping_at(pos, self.block_size))
 
             ctx_len = pos + 1
-            needed_blocks = req.required_blocks(self.page_size, end_pos=ctx_len)
+            needed_blocks = req.required_blocks(self.block_size, end_pos=ctx_len)
             pages = req.block_table[:needed_blocks]
             kv_indices_list.extend(pages)
             kv_indptr_list.append(kv_indptr_list[-1] + len(pages))
-            last_page_len_list.append(((ctx_len - 1) % self.page_size) + 1)
+            last_page_len_list.append(((ctx_len - 1) % self.block_size) + 1)
             qo_indptr_list.append(qo_indptr_list[-1] + 1)
 
         # 2. Chunked prefill requests second.
@@ -116,13 +161,13 @@ class ModelRunner:
             for pos in range(start, end):
                 input_ids_list.append(req.token_ids[pos])
                 positions_list.append(pos)
-                slots_list.append(req.slot_mapping_at(pos, self.page_size))
+                slots_list.append(req.slot_mapping_at(pos, self.block_size))
 
-            needed_blocks = req.required_blocks(self.page_size, end_pos=end)
+            needed_blocks = req.required_blocks(self.block_size, end_pos=end)
             pages = req.block_table[:needed_blocks]
             kv_indices_list.extend(pages)
             kv_indptr_list.append(kv_indptr_list[-1] + len(pages))
-            last_page_len_list.append(((end - 1) % self.page_size) + 1)
+            last_page_len_list.append(((end - 1) % self.block_size) + 1)
             qo_indptr_list.append(qo_indptr_list[-1] + req.chunk_len)
 
         input_ids = torch.tensor(input_ids_list, device=self.device, dtype=torch.long)

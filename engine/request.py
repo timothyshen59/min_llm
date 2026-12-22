@@ -31,10 +31,10 @@ class Request:
     def is_final_prefill_chunk(self) -> bool:
         return (self.num_computed + self.chunk_len) >= self.num_prompt_tokens
 
-    def required_blocks(self, page_size: int, end_pos: int | None = None) -> int:
+    def required_blocks(self, block_size: int, end_pos: int | None = None) -> int:
         target = self.num_computed + self.chunk_len if end_pos is None else end_pos
-        return (target + page_size - 1) // page_size
+        return (target + block_size - 1) // block_size
 
-    def slot_mapping_at(self, pos: int, page_size: int) -> int:
-        block_id = self.block_table[pos // page_size]
-        return block_id * page_size + (pos % page_size)
+    def slot_mapping_at(self, pos: int, block_size: int) -> int:
+        block_id = self.block_table[pos // block_size]
+        return block_id * block_size + (pos % block_size)

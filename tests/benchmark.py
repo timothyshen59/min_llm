@@ -14,20 +14,15 @@ from engine.engine import LLMEngine, SamplingParams  # noqa: E402
 def main():
     model_dir = "/workspace/models/qwen2.5-7b"
     num_seqs = 256
-    block_size = 16
     min_input_tokens, max_input_tokens = 256, 512
     min_output_tokens, max_output_tokens = 256, 512
 
     rng = random.Random(0)
-    blocks_per_seq = -(-(max_input_tokens + max_output_tokens) // block_size)
-    num_blocks = num_seqs * blocks_per_seq
-
-    cfg = EngineConfig(
-        model_dir=model_dir,
-        block_size=block_size,
-        num_blocks=num_blocks,
-        graph_bs=(),
-    )
+    # num_blocks left unset: ModelRunner.allocate() measures real GPU headroom
+    # (weights already loaded, worst-case activation overhead from an actual
+    # warmup pass) and sizes the pool from that, instead of this script
+    # guessing a worst-case workload size by hand.
+    cfg = EngineConfig(model_dir=model_dir, graph_bs=())
     engine = LLMEngine(cfg)
 
     prompts = [

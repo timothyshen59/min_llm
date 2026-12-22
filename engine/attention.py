@@ -24,7 +24,7 @@ class AttentionBackend:
         num_qo_heads: int,
         num_kv_heads: int,
         head_dim: int,
-        page_size: int,
+        block_size: int,
         dtype: torch.dtype,
         device: torch.device,
         workspace_bytes: int = 128 * 1024 * 1024,
@@ -32,7 +32,7 @@ class AttentionBackend:
         self.num_qo_heads = num_qo_heads
         self.num_kv_heads = num_kv_heads
         self.head_dim = head_dim
-        self.page_size = page_size
+        self.block_size = block_size
         self.dtype = dtype
         self.device = device
 
@@ -71,7 +71,7 @@ class AttentionBackend:
                 self.num_qo_heads,
                 self.num_kv_heads,
                 self.head_dim,
-                self.page_size,
+                self.block_size,
                 data_type=self.dtype,
                 q_data_type=self.dtype,
             )
@@ -91,7 +91,7 @@ class AttentionBackend:
                 self.num_qo_heads,
                 self.num_kv_heads,
                 self.head_dim,
-                self.page_size,
+                self.block_size,
                 causal=meta.is_causal,
                 kv_data_type=self.dtype,
                 q_data_type=self.dtype,

@@ -2,7 +2,7 @@ from pathlib import Path
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
-from safetensors.torch import load_file
+from safetensors import safe_open
 from transformers import AutoConfig
 
 from .attention import AttentionBackend, AttentionMetadata
@@ -324,12 +324,12 @@ class HFDecoderForCausalLM(nn.Module):
         model_state = model.state_dict()
         loaded_keys: set[str] = set()
         for shard_path in sorted(Path(model_dir).glob("*.safetensors")):
-            raw_weights = load_file(str(shard_path), device="cpu")
-            for key, tensor in raw_weights.items():
-                normalized = key if key.startswith("model.") or key.startswith("lm_head.") else f"model.{key}"
-                if normalized in model_state:
-                    model_state[normalized].copy_(tensor.to(dtype=dtype, device=device))
-                    loaded_keys.add(normalized)
+            with safe_open(str(shard_path), framework="pt", device="cpu") as f:
+                for key in f.keys():
+                    normalized = key if key.startswith("model.") or key.startswith("lm_head.") else f"model.{key}"
+                    if normalized in model_state:
+                        model_state[normalized].copy_(f.get_tensor(key).to(dtype=dtype, device=device))
+                        loaded_keys.add(normalized)
 
         if tie_embeddings and "lm_head.weight" not in loaded_keys:
             model_state["lm_head.weight"].copy_(model_state["model.embed_tokens.weight"])
