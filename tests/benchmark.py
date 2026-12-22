@@ -12,7 +12,7 @@ from engine.engine import LLMEngine, SamplingParams  # noqa: E402
 
 
 def main():
-    model_dir = "/workspace/models/qwen2.5-7b"
+    model_dir = "/workspace/models/mistral-7b"
     num_seqs = 256
     min_input_tokens, max_input_tokens = 256, 512
     min_output_tokens, max_output_tokens = 256, 512

@@ -89,17 +89,21 @@ code itself.
 
 ## 5. Get a model
 
-### Qwen2.5-7B-Instruct — the one model used everywhere now
+### Mistral-7B-Instruct-v0.3 — the one model used everywhere now
 
 Used by `tests/` and `benchmark.py` alike. `engine/model.py` supports the
-standard RMSNorm + RoPE + GQA + gated-MLP shape, with Qwen2's q/k/v bias as a
-special case (`from_hf`'s `cfg.model_type == "qwen2"` check). It does **not**
-support QK-Norm, so a Qwen3 or OLMo2 checkpoint will silently run without
-normalizing Q/K rather than erroring — stick to Qwen2.5 or Llama-family
-checkpoints.
+standard RMSNorm + RoPE + GQA + gated-MLP shape; Mistral has no qkv bias and
+no QK-Norm, so it falls through `from_hf`'s defaults cleanly (the only
+special case there is Qwen2's q/k/v bias, which doesn't apply here). It does
+**not** support QK-Norm, so a Qwen3 or OLMo2 checkpoint will silently run
+without normalizing Q/K rather than erroring — stick to Mistral, Qwen2.5, or
+Llama-family checkpoints. Mistral's `sliding_window` config is read and wired
+into `layer_window_lefts` in `from_hf`, but this has not been verified
+end-to-end on a real run yet — watch for it specifically if output quality
+looks off at longer contexts.
 
 ```
-huggingface-cli download Qwen/Qwen2.5-7B-Instruct --local-dir /workspace/models/qwen2.5-7b
+hf download mistralai/Mistral-7B-Instruct-v0.3 --local-dir /workspace/models/mistral-7b
 ```
 
 `tests/benchmark.py` has `model_dir` hardcoded on line 15, already pointed at
@@ -113,7 +117,7 @@ in only if you specifically want a faster, smaller run, not as the default.
 
 ```
 cd /workspace/mini_engine
-export MINI_ENGINE_MODEL_DIR=/workspace/models/qwen2.5-7b
+export MINI_ENGINE_MODEL_DIR=/workspace/models/mistral-7b
 export MINI_ENGINE_SMOKE_MODEL_DIR=$MINI_ENGINE_MODEL_DIR   # test_smoke_runner.py's own var
 
 python3 -m pytest tests/ -v -s
@@ -132,7 +136,7 @@ differently by about 1 ULP, close enough to flip an argmax tie on a model
 that small, and every token after that diverges. fp16 had enough extra
 precision for both sides to match exactly. Not an engine bug — two
 independently-written kernels agreeing on math but not on rounding. This has
-**not** been re-verified against Qwen2.5-7B specifically; a bigger model's
+**not** been re-verified against Mistral-7B specifically; a bigger model's
 wider logit margins could behave differently, so don't assume the same
 finding transfers without checking. bf16 stays the production default
 everywhere else; its accuracy is a benchmark question, not this test's job.
