@@ -186,24 +186,15 @@ class ModelRunner:
         )
         return input_ids, positions, slot_mapping, meta
 
-    @torch.inference_mode()
-    def _run_model(
+    def _logit_offsets(
         self,
-        input_ids: torch.Tensor,
-        positions: torch.Tensor,
-        meta: AttentionMetadata,
-    ) -> torch.Tensor:
-        assert self.kv_pool is not None, "Call init_kv_cache() first"
-        self.attn.plan(meta, window_left=-1)
-        hidden = self.model.model(input_ids, positions, self.kv_pool, self.attn, meta)
-        return self.model.lm_head(hidden)
-
-    def _sample(
-        self,
-        logits: torch.Tensor,
         decode_reqs: list[Request],
         prefill_reqs: list[Request],
-    ) -> list[int]:
+    ) -> tuple[list[int], list[bool]]:
+        """Which rows of this tick's hidden states actually get sampled from:
+        every decode token, and only a prefill chunk's last token, and only
+        when that chunk finishes its request.
+        """
         offsets: list[int] = []
         offset = 0
         for _ in decode_reqs:
@@ -218,10 +209,36 @@ class ModelRunner:
             final_mask.append(is_final)
             offset += req.chunk_len
 
+        return offsets, final_mask
+
+    @torch.inference_mode()
+    def _run_model(
+        self,
+        input_ids: torch.Tensor,
+        positions: torch.Tensor,
+        meta: AttentionMetadata,
+        offsets: list[int],
+    ) -> torch.Tensor:
+        assert self.kv_pool is not None, "Call init_kv_cache() first"
+        self.attn.plan(meta, window_left=-1)
+        hidden = self.model.model(input_ids, positions, self.kv_pool, self.attn, meta)
+        # lm_head is a hidden_size x vocab_size matmul, the priciest op per
+        # token -- gather only the rows _sample will actually use first,
+        # instead of running it over every prefill token and discarding
+        # all but (at most) one per chunk.
+        idx = torch.tensor(offsets, device=hidden.device, dtype=torch.long)
+        return self.model.lm_head(hidden[idx])
+
+    def _sample(
+        self,
+        logits: torch.Tensor,
+        decode_reqs: list[Request],
+        final_mask: list[bool],
+    ) -> list[int]:
         # One argmax + one .tolist() for the whole batch instead of a
         # separate .item() per request -- each .item() is its own blocking
         # host-device sync, so N requests meant N stalls instead of one.
-        toks = torch.argmax(logits[torch.tensor(offsets, device=logits.device)], dim=-1).tolist() if offsets else []
+        toks = torch.argmax(logits, dim=-1).tolist() if logits.shape[0] else []
 
         next_tokens: list[int] = []
         it = iter(toks)
@@ -238,5 +255,6 @@ class ModelRunner:
             return []
 
         input_ids, positions, _, meta = self._prepare_inputs(decode_reqs, prefill_reqs)
-        logits = self._run_model(input_ids=input_ids, positions=positions, meta=meta)
-        return self._sample(logits, decode_reqs, prefill_reqs)
+        offsets, final_mask = self._logit_offsets(decode_reqs, prefill_reqs)
+        logits = self._run_model(input_ids=input_ids, positions=positions, meta=meta, offsets=offsets)
+        return self._sample(logits, decode_reqs, final_mask)
