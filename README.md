@@ -25,7 +25,7 @@ hf download mistralai/Mistral-7B-Instruct-v0.3 --local-dir /tmp/models/mistral-7
 python3 benchmark.py
 ```
 
-See [`docs/runpod_setup.md`](docs/runpod_setup.md) for the full instructions
+See [`docs/runpod_setup.md`](setuo/runpod_setup.md) for the full instructions
 to run this on a RunPod instance.
 
 ## Benchmark

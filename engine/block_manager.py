@@ -13,7 +13,7 @@ class Block:
 
     def update(self, hash: int, token_ids: list[int]) -> None:
         self.hash = hash
-        self.token_ids = list(token_ids)
+        self.token_ids = token_ids
 
     def reset(self) -> None:
         self.ref_count = 0

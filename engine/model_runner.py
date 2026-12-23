@@ -158,10 +158,11 @@ class ModelRunner:
             start = req.num_computed
             end = start + req.chunk_len
 
-            for pos in range(start, end):
-                input_ids_list.append(req.token_ids[pos])
-                positions_list.append(pos)
-                slots_list.append(req.slot_mapping_at(pos, self.block_size))
+            positions = range(start, end)
+            input_ids_list.extend(req.token_ids[start:end])
+            positions_list.extend(positions)
+            bs = self.block_size
+            slots_list.extend(req.block_table[p // bs] * bs + (p % bs) for p in positions)
 
             needed_blocks = req.required_blocks(self.block_size, end_pos=end)
             pages = req.block_table[:needed_blocks]
@@ -170,16 +171,21 @@ class ModelRunner:
             last_page_len_list.append(((end - 1) % self.block_size) + 1)
             qo_indptr_list.append(qo_indptr_list[-1] + req.chunk_len)
 
-        input_ids = torch.tensor(input_ids_list, device=self.device, dtype=torch.long)
-        positions = torch.tensor(positions_list, device=self.device, dtype=torch.long)
-        slot_mapping = torch.tensor(slots_list, device=self.device, dtype=torch.long)
+        # Pinned CPU staging + non_blocking transfer: a pageable-source
+        # torch.tensor(..., device=...) call has to stage-copy through a
+        # driver-managed pinned buffer and blocks until that's done. Building
+        # already-pinned and transferring non_blocking skips the staging copy
+        # and lets the CPU move on before the bytes have actually landed.
+        input_ids = torch.tensor(input_ids_list, dtype=torch.long, pin_memory=True).to(self.device, non_blocking=True)
+        positions = torch.tensor(positions_list, dtype=torch.long, pin_memory=True).to(self.device, non_blocking=True)
+        slot_mapping = torch.tensor(slots_list, dtype=torch.long, pin_memory=True).to(self.device, non_blocking=True)
 
         meta = AttentionMetadata(
             slot_mapping=slot_mapping,
-            qo_indptr=torch.tensor(qo_indptr_list, device=self.device, dtype=torch.int32),
-            kv_indptr=torch.tensor(kv_indptr_list, device=self.device, dtype=torch.int32),
-            kv_indices=torch.tensor(kv_indices_list, device=self.device, dtype=torch.int32),
-            last_page_len=torch.tensor(last_page_len_list, device=self.device, dtype=torch.int32),
+            qo_indptr=torch.tensor(qo_indptr_list, dtype=torch.int32, pin_memory=True).to(self.device, non_blocking=True),
+            kv_indptr=torch.tensor(kv_indptr_list, dtype=torch.int32, pin_memory=True).to(self.device, non_blocking=True),
+            kv_indices=torch.tensor(kv_indices_list, dtype=torch.int32, pin_memory=True).to(self.device, non_blocking=True),
+            last_page_len=torch.tensor(last_page_len_list, dtype=torch.int32, pin_memory=True).to(self.device, non_blocking=True),
             num_decode=len(decode_reqs),
             dec_num_pages=kv_indptr_list[len(decode_reqs)],
             is_causal=True,
