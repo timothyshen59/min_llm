@@ -13,6 +13,9 @@ class AttentionMetadata:
     kv_indices: torch.Tensor        # [total_pages] int32
     last_page_len: torch.Tensor     # [batch_size] int32
     num_decode: int = 0
+    # kv_indptr[num_decode] on the CPU side already, from _prepare_inputs's own
+    # running total -- avoids a .item() sync to read the same value back off the GPU.
+    dec_num_pages: int = 0
     is_causal: bool = True
 
 
@@ -62,8 +65,7 @@ class AttentionBackend:
         if n_dec > 0:
             dec_kv_indptr = meta.kv_indptr[: n_dec + 1]
             dec_last_page = meta.last_page_len[:n_dec]
-            dec_end_page = int(dec_kv_indptr[-1].item())
-            dec_kv_indices = meta.kv_indices[:dec_end_page]
+            dec_kv_indices = meta.kv_indices[: meta.dec_num_pages]
             self._decode_wrapper.plan(
                 dec_kv_indptr,
                 dec_kv_indices,
@@ -81,8 +83,7 @@ class AttentionBackend:
             pre_qo_indptr = meta.qo_indptr[n_dec:] - meta.qo_indptr[n_dec]
             pre_kv_indptr = meta.kv_indptr[n_dec:] - meta.kv_indptr[n_dec]
             pre_last_page = meta.last_page_len[n_dec:]
-            pre_start_page = int(meta.kv_indptr[n_dec].item())
-            pre_kv_indices = meta.kv_indices[pre_start_page:]
+            pre_kv_indices = meta.kv_indices[meta.dec_num_pages :]
             self._prefill_wrapper.plan(
                 pre_qo_indptr,
                 pre_kv_indptr,
@@ -109,7 +110,9 @@ class AttentionBackend:
 
         kv_pair = pool.kv_cache[layer_idx]
         n_dec = meta.num_decode
-        dec_tokens = int(meta.qo_indptr[n_dec].item()) if n_dec > 0 else 0
+        # qo_indptr[n_dec] == n_dec always: each decode request contributes
+        # exactly 1 query token, so this needs no GPU read at all.
+        dec_tokens = n_dec
         outs = []
 
         if dec_tokens > 0:

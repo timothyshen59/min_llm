@@ -181,6 +181,7 @@ class ModelRunner:
             kv_indices=torch.tensor(kv_indices_list, device=self.device, dtype=torch.int32),
             last_page_len=torch.tensor(last_page_len_list, device=self.device, dtype=torch.int32),
             num_decode=len(decode_reqs),
+            dec_num_pages=kv_indptr_list[len(decode_reqs)],
             is_causal=True,
         )
         return input_ids, positions, slot_mapping, meta
@@ -203,21 +204,31 @@ class ModelRunner:
         decode_reqs: list[Request],
         prefill_reqs: list[Request],
     ) -> list[int]:
-        next_tokens: list[int] = []
+        offsets: list[int] = []
         offset = 0
-
         for _ in decode_reqs:
-            tok = int(torch.argmax(logits[offset]).item())
-            next_tokens.append(tok)
+            offsets.append(offset)
             offset += 1
 
+        final_mask: list[bool] = []
         for req in prefill_reqs:
-            if req.is_final_prefill_chunk:
-                tok = int(torch.argmax(logits[offset + req.chunk_len - 1]).item())
-            else:
-                tok = -1
-            next_tokens.append(tok)
+            is_final = req.is_final_prefill_chunk
+            if is_final:
+                offsets.append(offset + req.chunk_len - 1)
+            final_mask.append(is_final)
             offset += req.chunk_len
+
+        # One argmax + one .tolist() for the whole batch instead of a
+        # separate .item() per request -- each .item() is its own blocking
+        # host-device sync, so N requests meant N stalls instead of one.
+        toks = torch.argmax(logits[torch.tensor(offsets, device=logits.device)], dim=-1).tolist() if offsets else []
+
+        next_tokens: list[int] = []
+        it = iter(toks)
+        for _ in decode_reqs:
+            next_tokens.append(next(it))
+        for is_final in final_mask:
+            next_tokens.append(next(it) if is_final else -1)
 
         return next_tokens
 

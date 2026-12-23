@@ -36,14 +36,14 @@ newer CUDA toolkit rather than fighting an install flashinfer doesn't support.
 The repo has a remote now: `origin` → `github.com/timothyshen59/mini-engine.git`.
 
 ```
-git clone https://github.com/timothyshen59/mini-engine.git /workspace/mini_engine
-cd /workspace/mini_engine
+git clone https://github.com/timothyshen59/mini-engine.git /tmp/mini_engine
+cd /tmp/mini_engine
 ```
 
 Already cloned from a previous session? Pull instead:
 
 ```
-cd /workspace/mini_engine && git pull
+cd /tmp/mini_engine && git pull
 ```
 
 ## 4. Install dependencies
@@ -103,7 +103,7 @@ end-to-end on a real run yet — watch for it specifically if output quality
 looks off at longer contexts.
 
 ```
-hf download mistralai/Mistral-7B-Instruct-v0.3 --local-dir /workspace/models/mistral-7b
+hf download mistralai/Mistral-7B-Instruct-v0.3 --local-dir /tmp/models/mistral-7b
 ```
 
 `tests/benchmark.py` has `model_dir` hardcoded on line 15, already pointed at
@@ -116,8 +116,8 @@ in only if you specifically want a faster, smaller run, not as the default.
 ## 6. Run the tests
 
 ```
-cd /workspace/mini_engine
-export MINI_ENGINE_MODEL_DIR=/workspace/models/mistral-7b
+cd /tmp/mini_engine
+export MINI_ENGINE_MODEL_DIR=/tmp/models/mistral-7b
 export MINI_ENGINE_SMOKE_MODEL_DIR=$MINI_ENGINE_MODEL_DIR   # test_smoke_runner.py's own var
 
 python3 -m pytest tests/ -v -s
@@ -153,7 +153,7 @@ For the printed metadata `pytest` swallows by default, run
 `test_smoke_runner.py` directly instead of through pytest:
 
 ```
-python3 tests/test_smoke_runner.py /workspace/models/smollm2-135m
+python3 tests/test_smoke_runner.py /tmp/models/smollm2-135m
 ```
 
 ## 7. Run the benchmark
@@ -178,7 +178,7 @@ out from under the engine.
 python3 -m venv ~/vllm-env
 source ~/vllm-env/bin/activate
 pip install vllm
-python3 /workspace/mini_engine/tests/benchmark_vllm.py
+python3 /tmp/mini_engine/tests/benchmark_vllm.py
 deactivate
 ```
 
