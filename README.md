@@ -11,7 +11,7 @@ kernels.
 - Paged KV cache, sized automatically from free GPU memory at startup
 - Hash-chained prefix caching, reuses KV across requests sharing a prompt
 - Chunked prefill for long prompts without blocking decode
-- FlashInfer attention kernels for paged decode and prefill
+- FlashInfer kernels for attention, RMSNorm, and RoPE embeddings 
 
 ## Setup
 
@@ -30,10 +30,11 @@ to run this on a RunPod instance.
 
 ## Benchmark
 
-| Engine      | Throughput |
-|-------------|------------|
-| Mini-Engine | 1530 tok/s |
-| vLLM        | 2070 tok/s |
+
+| Model      | Engine      | Throughput |
+|------------|-------------|-----------:|
+| Mistral-7B | Mini-Engine | 1990 tok/s |
+|            | vLLM        | 2090 tok/s |
 
 RTX 4090, Mistral-7B-Instruct-v0.3, bf16, 256 concurrent requests, 256-512
 input tokens and 256-512 output tokens per request, seed 0. Both runs used
@@ -47,7 +48,7 @@ vLLM:
 ```
 pip install vllm
 vllm bench throughput \
-    --model /workspace/models/mistral-7b \
+    --model /tmp/models/solar-10.7b \
     --load-format safetensors \
     --dtype bfloat16 \
     --dataset-name random \
