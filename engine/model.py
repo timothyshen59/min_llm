@@ -2,6 +2,7 @@ from pathlib import Path
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
+import flashinfer
 from safetensors import safe_open
 from transformers import AutoConfig
 
@@ -16,11 +17,7 @@ class RMSNorm(nn.Module):
         self.eps = eps
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        orig_dtype = x.dtype
-        x = x.to(torch.float32)
-        variance = x.pow(2).mean(dim=-1, keepdim=True)
-        x = x * torch.rsqrt(variance + self.eps)
-        return (self.weight * x).to(orig_dtype)
+        return flashinfer.norm.rmsnorm(x, self.weight, self.eps)
 
 
 class RotaryEmbedding(nn.Module):
@@ -28,16 +25,6 @@ class RotaryEmbedding(nn.Module):
         super().__init__()
         self.head_dim = head_dim
         self.theta = theta
-        self.register_buffer("inv_freq", self._compute_inv_freq(), persistent=False)
-
-    def _compute_inv_freq(self) -> torch.Tensor:
-        exponents = torch.arange(0, self.head_dim, 2, dtype=torch.float32) / self.head_dim
-        return 1.0 / (self.theta**exponents)
-
-    def _apply(self, fn, recurse=True):
-        super()._apply(fn, recurse)
-        self.inv_freq = self._compute_inv_freq().to(self.inv_freq.device)
-        return self
 
     def forward(
         self,
@@ -45,23 +32,9 @@ class RotaryEmbedding(nn.Module):
         k: torch.Tensor,         # [N, num_kv_heads, head_dim]
         positions: torch.Tensor, # [N]
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        freqs = torch.outer(positions.to(torch.float32), self.inv_freq)  # [N, head_dim // 2]
-        emb = torch.cat([freqs, freqs], dim=-1)[:, None, :]              # [N, 1, head_dim]
-        cos = emb.cos().to(q.dtype)
-        sin = emb.sin().to(q.dtype)
-
-        q_rot = self._rotate_half(q)
-        k_rot = self._rotate_half(k)
-        q_out = (q * cos) + (q_rot * sin)
-        k_out = (k * cos) + (k_rot * sin)
-        return q_out, k_out
-
-    @staticmethod
-    def _rotate_half(x: torch.Tensor) -> torch.Tensor:
-        half = x.shape[-1] // 2
-        x1 = x[..., :half]
-        x2 = x[..., half:]
-        return torch.cat([-x2, x1], dim=-1)
+        return flashinfer.apply_rope_pos_ids(
+            q, k, positions, rotary_dim=self.head_dim, interleave=False, rope_theta=self.theta
+        )
 
 
 class MLP(nn.Module):
