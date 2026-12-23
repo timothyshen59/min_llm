@@ -72,9 +72,23 @@ def _hook_module(module: torch.nn.Module, label: str) -> None:
     hook mechanism, since nn.Module.__call__'s dispatch isn't guaranteed to
     respect a plain instance-level override of .forward the way a bound
     method on an ordinary class does.
+
+    Both hooks must return None explicitly (no bare lambda): a forward
+    pre-hook that returns a value replaces the module's input with it, and
+    a forward hook that returns a value replaces its output. range_push and
+    range_pop both return the range depth as an int, so a lambda whose body
+    is just the nvtx call would feed that int into the module as if it were
+    the real input or output.
     """
-    module.register_forward_pre_hook(lambda mod, inp: torch.cuda.nvtx.range_push(label))
-    module.register_forward_hook(lambda mod, inp, out: torch.cuda.nvtx.range_pop())
+
+    def pre_hook(mod, inp):
+        torch.cuda.nvtx.range_push(label)
+
+    def post_hook(mod, inp, out):
+        torch.cuda.nvtx.range_pop()
+
+    module.register_forward_pre_hook(pre_hook)
+    module.register_forward_hook(post_hook)
 
 
 def instrument(engine: LLMEngine) -> None:
