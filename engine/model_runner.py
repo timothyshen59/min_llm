@@ -171,11 +171,7 @@ class ModelRunner:
             last_page_len_list.append(((end - 1) % self.block_size) + 1)
             qo_indptr_list.append(qo_indptr_list[-1] + req.chunk_len)
 
-        # Pinned CPU staging + non_blocking transfer: a pageable-source
-        # torch.tensor(..., device=...) call has to stage-copy through a
-        # driver-managed pinned buffer and blocks until that's done. Building
-        # already-pinned and transferring non_blocking skips the staging copy
-        # and lets the CPU move on before the bytes have actually landed.
+        # Pinned CPU staging + non_blocking transfer
         input_ids = torch.tensor(input_ids_list, dtype=torch.long, pin_memory=True).to(self.device, non_blocking=True)
         positions = torch.tensor(positions_list, dtype=torch.long, pin_memory=True).to(self.device, non_blocking=True)
         slot_mapping = torch.tensor(slots_list, dtype=torch.long, pin_memory=True).to(self.device, non_blocking=True)
