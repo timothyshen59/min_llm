@@ -1,14 +1,10 @@
-import os
 import random
-import sys
 import time
 
 import torch
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-
-from engine.config import EngineConfig  # noqa: E402
-from engine.engine import LLMEngine, SamplingParams  # noqa: E402
+from engine.config import EngineConfig
+from engine.engine import LLMEngine, SamplingParams
 
 
 def main():
