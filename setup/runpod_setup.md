@@ -61,12 +61,20 @@ wrong output. Stick to Mistral, Qwen2.5, or Llama-family checkpoints.
 
 ```
 hf download mistralai/Mistral-7B-Instruct-v0.3 --local-dir /tmp/models/mistral-7b
+
+hf auth login      #Llama requires repo. permission 
+hf download meta-llama/Meta-Llama-3-8B-Instruct \
+    --local-dir /tmp/models/llama-3-8b \
+    --exclude "original/*" \
+    --exclude "*.bin"
 ```
 
 `benchmark.py` has `model_dir` hardcoded on line 11, already pointed at this
 path.
 
 ## 6. Run the benchmark
+
+### a) Mini-Engine
 
 ```
 cd /tmp/mini_engine
@@ -75,6 +83,36 @@ python3 benchmark.py
 
 Confirm `model_dir` on line 11 points at a checkpoint you downloaded in
 step 5. There's no test suite anymore, just this.
+
+### b) vLLM setup
+
+Separate install, for the comparison benchmark in the README's table.
+`vllm` pins its own torch build; installing it into the same environment
+as the one above risks reinstalling torch out from under flashinfer, so
+consider a separate venv if that happens.
+
+```
+pip install --ignore-installed PyJWT==2.7.0
+pip install vllm
+```
+
+```
+vllm bench throughput \
+    --model /tmp/models/solar-10.7b \
+    --load-format safetensors \
+    --dtype bfloat16 \
+    --dataset-name random \
+    --num-prompts 256 \
+    --random-input-len 384 \
+    --random-output-len 384 \
+    --random-range-ratio 0.3333333333333333 \
+    --seed 0 \
+    --enforce-eager \
+    --disable-detokenize \
+    --gpu-memory-utilization 0.90 \
+    --max-model-len 4096 \
+    --safetensors-load-strategy prefetch
+```
 
 ## 7. Bring back
 
