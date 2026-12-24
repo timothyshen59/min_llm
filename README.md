@@ -2,8 +2,7 @@
 
 Mini-Engine is a continuous-batching LLM inference engine, built from
 scratch. It implements a paged KV cache with hash-chained prefix caching,
-chunked prefill, decode-first scheduling, and FlashInfer paged-attention
-kernels.
+chunked prefill, decode-first scheduling, and FlashInfer kernels for some operations.
 
 ## Features
 
