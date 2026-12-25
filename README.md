@@ -14,7 +14,7 @@ chunked prefill, decode-first scheduling, and FlashInfer kernels for some operat
 ## Setup
 ```
 git clone https://github.com/timothyshen59/min_llm.git
-cd mini-engine
+cd min_llm
 pip install -r requirements.txt
 pip install flashinfer-python
 flashinfer download-kernels
