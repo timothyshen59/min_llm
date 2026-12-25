@@ -13,7 +13,7 @@ chunked prefill, decode-first scheduling, and FlashInfer kernels for some operat
 
 ## Setup
 ```
-git clone https://github.com/timothyshen59/minllm.git
+git clone https://github.com/timothyshen59/min_llm.git
 cd mini-engine
 pip install -r requirements.txt
 pip install flashinfer-python
@@ -63,3 +63,26 @@ vllm bench throughput \
     --max-model-len 4096 \
     --safetensors-load-strategy prefetch
 ```
+
+
+## Work in Progress
+
+### Distributed Serving
+- [ ] Multi-GPU replica serving
+- [ ] KV cache-aware request router
+- [ ] Tensor parallelism
+
+### Model & Inference Support
+- [ ] Mixture-of-Experts (MoE) support
+- [ ] Sliding window attention
+
+### Serving Infrastructure
+- [ ] OpenAI-compatible API endpoints
+- [ ] Streaming token generation
+- [ ] Asynchronous request handling
+
+### Observability & Diagnostics
+- [ ] Structured engine logging and detailed failure reporting
+- [ ] Runtime performance metrics (TTFT, TPOT, throughput)
+- [ ] KV cache utilization and scheduler state logging
+- [ ] Per-replica health and performance monitoring
