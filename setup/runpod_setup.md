@@ -26,11 +26,11 @@ different pod image instead of fighting the install.
 ## 3. Get the code
 
 ```
-git clone https://github.com/timothyshen59/mini-engine.git /tmp/mini_engine
-cd /tmp/mini_engine
+git clone https://github.com/timothyshen59/min_llm.git /tmp/min_llm
+cd /tmp/min_llm
 ```
 
-Already cloned? `cd /tmp/mini_engine && git pull` instead. `/tmp` doesn't
+Already cloned? `cd /tmp/min_llm && git pull` instead. `/tmp` doesn't
 survive a pod stop, so a stopped (not terminated) pod needs this step again.
 
 ## 4. Install dependencies
@@ -74,10 +74,10 @@ path.
 
 ## 6. Run the benchmark
 
-### a) Mini-Engine
+### a) Min-LLM
 
 ```
-cd /tmp/mini_engine
+cd /tmp/min_llm
 python3 benchmark.py
 ```
 
@@ -98,7 +98,7 @@ pip install vllm
 
 ```
 vllm bench throughput \
-    --model /tmp/models/solar-10.7b \
+    --model /tmp/models/llama-3-8b \
     --load-format safetensors \
     --dtype bfloat16 \
     --dataset-name random \
