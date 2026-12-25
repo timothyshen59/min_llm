@@ -1,7 +1,6 @@
-# Mini-Engine
+# MinLLM
 
-Mini-Engine is a continuous-batching LLM inference engine, built from
-scratch. It implements a paged KV cache with hash-chained prefix caching,
+MinLLM is a minimalist, high-performance implementation of an LLM inference engine. Built from scratch, it implements continuous batching, paged KV cache, hash-chained prefix caching,
 chunked prefill, decode-first scheduling, and FlashInfer kernels for some operations.
 
 ## Features
@@ -14,7 +13,7 @@ chunked prefill, decode-first scheduling, and FlashInfer kernels for some operat
 
 ## Setup
 ```
-git clone https://github.com/timothyshen59/mini-engine.git
+git clone https://github.com/timothyshen59/minllm.git
 cd mini-engine
 pip install -r requirements.txt
 pip install flashinfer-python
