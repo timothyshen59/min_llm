@@ -162,6 +162,9 @@ class LLMEngine:
             "num_waiting": len(self.scheduler.waiting),
         }
 
+    def get_kv_events(self) -> list[tuple[str, int, int]]:
+        return self.block_manager.get_events()
+
     def _build_output(self, req_id: int) -> RequestOutput:
         req = self.requests[req_id]
         return RequestOutput(

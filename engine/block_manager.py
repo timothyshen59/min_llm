@@ -9,6 +9,7 @@ class Block:
     block_id: int
     ref_count: int = 0
     hash: int = -1
+    parent_hash: int = -1
     token_ids: list[int] = field(default_factory=list)
 
     def update(self, hash: int, token_ids: list[int]) -> None:
@@ -18,16 +19,18 @@ class Block:
     def reset(self) -> None:
         self.ref_count = 0
         self.hash = -1
+        self.parent_hash = -1
         self.token_ids.clear()
 
 
 class BlockManager:
-    def __init__(self, num_blocks: int, block_size: int):
+    def __init__(self, num_blocks: int, block_size: int, track_block_events: bool = False):
         self.block_size = block_size
         self.blocks = [Block(block_id=i) for i in range(num_blocks)]
         self.free_block_ids: deque[int] = deque(range(num_blocks))
         self.used_block_ids: set[int] = set()
         self.hash_to_block_id: dict[int, int] = {}
+        self.block_events: list[tuple[str, int, int]] | None = [] if track_block_events else None
 
     @staticmethod
     def compute_hash(token_ids: list[int], prefix: int = -1) -> int:
@@ -36,6 +39,7 @@ class BlockManager:
     def _evict_hash(self, block_id: int) -> None:
         blk = self.blocks[block_id]
         if blk.hash != -1 and self.hash_to_block_id.get(blk.hash) == block_id:
+            self._add_block_event("evict", blk.hash, -1)
             del self.hash_to_block_id[blk.hash]
 
     def _allocate_block(self, block_id: int) -> Block:
@@ -112,10 +116,13 @@ class BlockManager:
         h = self.blocks[req.block_table[start - 1]].hash if start > 0 else -1
         for i in range(start, end):
             tokens = req.token_ids[i * bs : (i + 1) * bs]
+            parent = h
             h = self.compute_hash(tokens, h)
             blk = self.blocks[req.block_table[i]]
             blk.update(h, tokens)
+            blk.parent_hash = parent
             self.hash_to_block_id[h] = blk.block_id
+            self._add_block_event("add", h, parent)
         req.num_cached_tokens = end * bs
 
     def deallocate(self, req: Request) -> None:
@@ -146,12 +153,27 @@ class BlockManager:
             blk = self._allocate_block(self.free_block_ids[0])
             blk.update(-1, tail)
             req.block_table.append(blk.block_id)
+            
         elif last_len == 0:
             prev_hash = self.blocks[req.block_table[-2]].hash if len(req.block_table) >= 2 else -1
             h = self.compute_hash(tail, prev_hash)
             blk = self.blocks[req.block_table[-1]]
             blk.update(h, tail)
+            blk.parent_hash = prev_hash
             self.hash_to_block_id[h] = blk.block_id
+            self._add_block_event("add", h, prev_hash)
+            
         else:
             blk = self.blocks[req.block_table[-1]]
             blk.update(blk.hash, tail)
+
+    # GPU Replica Helpers: Tracking KV cache changes
+    def _add_block_event(self, kind: str, h: int, parent_hash: int) -> None:
+        if self.block_events is not None:
+            self.block_events.append((kind, h, parent_hash))
+
+    def get_events(self) -> list[tuple[str, int, int]]:
+        if self.block_events is None:
+            return []
+        events, self.block_events = self.block_events, []
+        return events
